@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Prompter">
+<meta name="theme-color" content="#000000">
+<title>Prompter</title>
+<style>
+  :root { --acc:#ff3b30; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:#000; color:#fff; font-family:-apple-system,system-ui,sans-serif; overflow:hidden; }
+  button { font:inherit; border:0; border-radius:12px; padding:12px 16px; background:#2c2c2e; color:#fff; }
+  .hidden { display:none !important; }
+
+  /* Editor */
+  #editor { height:100%; display:flex; flex-direction:column; gap:12px;
+    padding:calc(env(safe-area-inset-top) + 12px) 16px calc(env(safe-area-inset-bottom) + 12px); }
+  #editor h1 { margin:0; font-size:22px; }
+  #script { flex:1; width:100%; resize:none; background:#1c1c1e; color:#fff; border:0; border-radius:12px; padding:14px; font-size:17px; line-height:1.4; }
+  .row { display:flex; align-items:center; gap:10px; font-size:15px; }
+  .row label { width:90px; color:#aaa; }
+  .row input { flex:1; }
+  .row output { width:36px; text-align:right; }
+  #go { background:var(--acc); font-weight:600; font-size:18px; padding:16px; }
+
+  /* Prompter */
+  #prompter { position:fixed; inset:0; }
+  #cam { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+  #cam.mirror { transform:scaleX(-1); }
+  #textBox { position:absolute; left:0; right:0; top:0; height:48%; overflow:hidden;
+    background:rgba(0,0,0,.55); padding-top:env(safe-area-inset-top);
+    -webkit-mask-image:linear-gradient(#000 80%,transparent); mask-image:linear-gradient(#000 80%,transparent); }
+  #text { padding:30px 20px 60vh; font-weight:600; line-height:1.35; white-space:pre-wrap; will-change:transform; }
+  #text.mirror { transform-origin:center; }
+  #bar { position:absolute; left:0; right:0; bottom:0; display:flex; justify-content:space-around; align-items:center;
+    padding:12px 10px calc(env(safe-area-inset-bottom) + 14px); background:linear-gradient(transparent,rgba(0,0,0,.7)); }
+  #bar button { background:rgba(44,44,46,.85); min-width:54px; }
+  #rec { width:72px; height:72px; border-radius:50%; background:#fff !important; padding:0; display:grid; place-items:center; }
+  #rec span { width:56px; height:56px; border-radius:50%; background:var(--acc); transition:all .2s; }
+  #rec.on span { width:28px; height:28px; border-radius:6px; }
+  #timer { position:absolute; top:calc(48% + 10px); left:50%; transform:translateX(-50%); background:var(--acc);
+    padding:4px 10px; border-radius:8px; font-variant-numeric:tabular-nums; font-size:15px; }
+  #count { position:absolute; inset:0; display:grid; place-items:center; font-size:120px; font-weight:700; pointer-events:none; text-shadow:0 2px 20px #000; }
+  #msg { position:absolute; left:16px; right:16px; top:50%; background:#1c1c1e; padding:16px; border-radius:12px; text-align:center; }
+
+  /* Done sheet */
+  #done { position:fixed; inset:0; background:rgba(0,0,0,.85); display:flex; flex-direction:column; justify-content:center; gap:12px; padding:24px; }
+  #done video { width:100%; max-height:55vh; border-radius:12px; background:#111; }
+  #save { background:var(--acc); font-weight:600; }
+</style>
+</head>
+<body>
+
+<section id="editor">
+  <h1>Roteiro</h1>
+  <textarea id="script" placeholder="Cole ou escreva seu roteiro aqui..."></textarea>
+  <div class="row"><label>Velocidade</label><input id="speed" type="range" min="10" max="200" value="60"><output id="speedV"></output></div>
+  <div class="row"><label>Tamanho</label><input id="size" type="range" min="20" max="64" value="34"><output id="sizeV"></output></div>
+  <button id="go">Abrir câmera</button>
+</section>
+
+<section id="prompter" class="hidden">
+  <video id="cam" class="mirror" autoplay playsinline muted></video>
+  <div id="textBox"><div id="text"></div></div>
+  <div id="timer" class="hidden">00:00</div>
+  <div id="count" class="hidden"></div>
+  <div id="msg" class="hidden"></div>
+  <div id="bar">
+    <button id="back">✕</button>
+    <button id="slower">−</button>
+    <button id="rec" aria-label="Gravar"><span></span></button>
+    <button id="faster">+</button>
+    <button id="flip">⟲</button>
+  </div>
+</section>
+
+<section id="done" class="hidden">
+  <video id="preview" controls playsinline></video>
+  <button id="save">Salvar / Compartilhar vídeo</button>
+  <button id="again">Gravar de novo</button>
+</section>
+
+<script>
+const $ = id => document.getElementById(id);
+const S = { speed:+(localStorage.speed||60), size:+(localStorage.size||34), facing:'user' };
+let stream, recorder, chunks = [], blob, scrolling = false, y = 0, last = 0, t0 = 0, tick;
+
+$('script').value = localStorage.script || '';
+$('speed').value = S.speed; $('size').value = S.size;
+const showVals = () => { $('speedV').textContent = S.speed; $('sizeV').textContent = S.size; };
+showVals();
+$('script').oninput = e => localStorage.script = e.target.value;
+$('speed').oninput = e => { S.speed = localStorage.speed = +e.target.value; showVals(); };
+$('size').oninput = e => { S.size = localStorage.size = +e.target.value; showVals(); };
+
+function msg(t) { $('msg').textContent = t; $('msg').classList.toggle('hidden', !t); }
+
+async function openCam() {
+  stream?.getTracks().forEach(t => t.stop());
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video:{ facingMode:S.facing, width:{ideal:1080}, height:{ideal:1920} }, audio:true });
+    $('cam').srcObject = stream;
+    $('cam').classList.toggle('mirror', S.facing === 'user');
+    msg('');
+  } catch (e) {
+    msg('Não consegui abrir a câmera/microfone. Permita o acesso nos Ajustes do Safari. (' + e.name + ')');
+  }
+}
+
+$('go').onclick = async () => {
+  $('text').textContent = $('script').value || 'Escreva seu roteiro primeiro.';
+  $('text').style.fontSize = S.size + 'px';
+  y = 0; setY();
+  $('editor').classList.add('hidden'); $('prompter').classList.remove('hidden');
+  await openCam();
+};
+
+$('back').onclick = () => {
+  if (recorder?.state === 'recording') return;
+  stopScroll(); stream?.getTracks().forEach(t => t.stop());
+  $('prompter').classList.add('hidden'); $('editor').classList.remove('hidden');
+};
+$('flip').onclick = () => { if (recorder?.state !== 'recording') { S.facing = S.facing === 'user' ? 'environment' : 'user'; openCam(); } };
+$('faster').onclick = () => { S.speed = Math.min(300, S.speed + 10); localStorage.speed = S.speed; };
+$('slower').onclick = () => { S.speed = Math.max(5, S.speed - 10); localStorage.speed = S.speed; };
+
+// Scroll: tap text to pause/resume, drag to reposition.
+function setY() { $('text').style.transform = `translateY(${-y}px)`; }
+function frame(t) {
+  if (!scrolling) return;
+  if (last) y = Math.min(y + S.speed * (t - last) / 1000, $('text').scrollHeight);
+  last = t; setY(); requestAnimationFrame(frame);
+}
+function startScroll() { if (!scrolling) { scrolling = true; last = 0; requestAnimationFrame(frame); } }
+function stopScroll() { scrolling = false; }
+let touchY = null;
+$('textBox').addEventListener('touchstart', e => { touchY = e.touches[0].clientY; }, {passive:true});
+$('textBox').addEventListener('touchmove', e => {
+  const ny = e.touches[0].clientY; y = Math.max(0, y + touchY - ny); touchY = ny; setY();
+}, {passive:true});
+// iOS fires click only for a tap, not after a drag
+$('textBox').addEventListener('click', () => scrolling ? stopScroll() : startScroll());
+
+// Recording
+const mime = ['video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'].find(m => window.MediaRecorder?.isTypeSupported(m)) || '';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+$('rec').onclick = async () => {
+  if (recorder?.state === 'recording') { recorder.stop(); return; }
+  if (!stream) return;
+  if (!window.MediaRecorder) return msg('Este navegador não suporta gravação. Atualize o iOS.');
+  stopScroll();
+  $('count').classList.remove('hidden');
+  for (const n of [3, 2, 1]) { $('count').textContent = n; await sleep(800); }
+  $('count').classList.add('hidden');
+
+  chunks = [];
+  recorder = new MediaRecorder(stream, mime ? { mimeType:mime } : undefined);
+  recorder.ondataavailable = e => e.data.size && chunks.push(e.data);
+  recorder.onstop = () => {
+    clearInterval(tick); stopScroll();
+    $('rec').classList.remove('on'); $('timer').classList.add('hidden');
+    blob = new Blob(chunks, { type: recorder.mimeType || mime || 'video/mp4' });
+    $('preview').src = URL.createObjectURL(blob);
+    $('done').classList.remove('hidden');
+  };
+  recorder.start(1000); // timeslice: keeps data if recording is interrupted
+  $('rec').classList.add('on');
+  t0 = Date.now(); $('timer').classList.remove('hidden');
+  tick = setInterval(() => {
+    const s = Math.floor((Date.now() - t0) / 1000);
+    $('timer').textContent = String(s / 60 | 0).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+  }, 250);
+  startScroll();
+};
+
+$('save').onclick = async () => {
+  const ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
+  const file = new File([blob], `video-${Date.now()}.${ext}`, { type: blob.type });
+  if (navigator.canShare?.({ files:[file] })) {
+    try { await navigator.share({ files:[file] }); } catch {}
+  } else {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click();
+  }
+};
+$('again').onclick = () => { $('done').classList.add('hidden'); URL.revokeObjectURL($('preview').src); y = 0; setY(); };
+</script>
+</body>
+</html>
